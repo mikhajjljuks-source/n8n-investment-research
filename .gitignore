@@ -4,4 +4,4 @@
 node_modules/
 workflow-exports/*.json
 credentials/
-case-04-correlation-risk-monitor/CLAUDE_CODE_TASK.md
+**/CLAUDE_CODE_TASK.md

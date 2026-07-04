@@ -1,0 +1,265 @@
+{
+  "name": "Case 05 - Investment Thesis Tracker",
+  "nodes": [
+    {
+      "id": "n1-schedule-trigger",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 300],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 19 * * 0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "n2-fetch-theses",
+      "name": "Fetch Theses",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [220, 300],
+      "parameters": {
+        "resource": "row",
+        "operation": "getAll",
+        "tableId": "investment_theses",
+        "returnAll": true,
+        "filterType": "manual",
+        "matchType": "allFilters",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "is_active",
+              "condition": "eq",
+              "keyValue": "true"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": {
+          "id": "supabase-credential-id",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "id": "n3-fetch-news",
+      "name": "Fetch News",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 300],
+      "parameters": {
+        "url": "=https://finance.yahoo.com/rss/headline?s={{ $json.ticker }}",
+        "method": "GET",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "n4-parse-xml",
+      "name": "Parse XML",
+      "type": "n8n-nodes-base.xml",
+      "typeVersion": 1,
+      "position": [660, 300],
+      "parameters": {
+        "dataPropertyName": "rss",
+        "options": {}
+      }
+    },
+    {
+      "id": "n5-format-for-claude",
+      "name": "Format for Claude",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 300],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// CRITICAL PATTERN (learned in Case #4):\n// Never use {{ $json.complex.expressions }} in LLM nodes — they don't render.\n// Pre-format everything as a plain string here, pass formatted_prompt to LLM.\n\nconst thesisItem = $input.item.json;\n\n// Get headlines from XML parse output\n// XML node outputs to json.rss.channel (NOT json.data.rss.channel)\nconst channel = thesisItem.rss?.channel || thesisItem.data?.rss?.channel || {};\nconst rawItems = channel.item || [];\nconst items = Array.isArray(rawItems) ? rawItems : [rawItems];\n\nconst headlines = items.slice(0, 8).map((h, i) =>\n  `${i + 1}. ${h.title || ''}\\n   ${String(h.description || '').substring(0, 200)}`\n).join('\\n\\n');\n\nconst prompt = `You are an investment analyst tracking whether an investment thesis remains valid.\n\nTICKER: ${thesisItem.ticker}\nMOAT CATEGORY: ${thesisItem.moat_category}\nCONVICTION LEVEL: ${thesisItem.conviction_level}\n\nORIGINAL INVESTMENT THESIS:\n${thesisItem.thesis_text}\n\nKEY METRICS TO WATCH:\n${thesisItem.key_metrics_to_watch}\n\nTHIS WEEK'S NEWS (${items.length} headlines from Yahoo Finance):\n${headlines || 'No headlines available this week.'}\n\nBased on the news above, assess the thesis health with these three sections:\n\nSTATUS: Choose exactly one of: CONFIRMED / WEAKENED / INVALIDATED / NEUTRAL\n- CONFIRMED: News directly supports the original thesis narrative or moat\n- WEAKENED: News introduces a credible challenge to the thesis assumptions\n- INVALIDATED: News fundamentally contradicts a core thesis assumption\n- NEUTRAL: News is unrelated to the thesis or no material news this week\n\nEVIDENCE: 1-2 sentences citing specific headlines that drove your assessment.\nReference the actual news items above — do not invent evidence not in the headlines.\n\nIMPLICATION: 1 sentence on what this means for the thesis going forward.\n\nConstitutional rule: no buy/sell recommendations. Observations only.\n\nFormat: plain text, three labeled sections. Under 120 words total.`;\n\nreturn {\n  json: {\n    ticker: thesisItem.ticker,\n    thesis_id: thesisItem.id,\n    moat_category: thesisItem.moat_category,\n    conviction_level: thesisItem.conviction_level,\n    thesis_text: thesisItem.thesis_text,\n    news_count: items.length,\n    formatted_prompt: prompt\n  }\n};"
+      }
+    },
+    {
+      "id": "n6b-anthropic-chat-model",
+      "name": "Anthropic Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [1100, 500],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-3-5-sonnet-20240620",
+          "mode": "list"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "anthropicApi": {
+          "id": "anthropic-credential-id",
+          "name": "Anthropic account"
+        }
+      }
+    },
+    {
+      "id": "n6-claude-thesis-analysis",
+      "name": "Claude Thesis Analysis",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [1100, 300],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.formatted_prompt }}",
+        "promptValues": {}
+      }
+    },
+    {
+      "id": "n7-build-email",
+      "name": "Build Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 300],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const synthItems = $input.all();\nconst thesisItems = $('Format for Claude').all();\n\nconst statusEmoji = {\n  'CONFIRMED':   '✅',\n  'WEAKENED':    '🟡',\n  'INVALIDATED': '🔴',\n  'NEUTRAL':     '⚪'\n};\nconst moatEmoji = { 'wide': '🏰', 'narrow': '🏠', 'none': '⛺' };\n\nconst today = new Date().toLocaleDateString('en-US', {\n  weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',\n  timeZone: 'America/Edmonton'\n});\nconst checkDate = new Date().toISOString().split('T')[0];\n\n// Count statuses for summary\nconst statuses = synthItems.map(i => {\n  const text = i.json.text || '';\n  const match = text.match(/STATUS:\\s*(CONFIRMED|WEAKENED|INVALIDATED|NEUTRAL)/i);\n  return match ? match[1].toUpperCase() : 'NEUTRAL';\n});\n\nconst confirmed   = statuses.filter(s => s === 'CONFIRMED').length;\nconst weakened    = statuses.filter(s => s === 'WEAKENED').length;\nconst invalidated = statuses.filter(s => s === 'INVALIDATED').length;\nconst neutral     = statuses.filter(s => s === 'NEUTRAL').length;\n\nlet body = `📋 INVESTMENT THESIS TRACKER — ${today} | 19:00 MT\\n`;\nbody += `${'━'.repeat(50)}\\n`;\nbody += `Summary: ✅ ${confirmed} confirmed  🟡 ${weakened} weakened  🔴 ${invalidated} invalidated  ⚪ ${neutral} neutral\\n`;\nbody += `${'━'.repeat(50)}\\n\\n`;\n\nconst checksForDb = [];\n\nfor (let i = 0; i < synthItems.length; i++) {\n  const text = synthItems[i]?.json?.text || '';\n  const meta = thesisItems[i]?.json || {};\n\n  const statusMatch = text.match(/STATUS:\\s*(CONFIRMED|WEAKENED|INVALIDATED|NEUTRAL)/i);\n  const evidenceMatch = text.match(/EVIDENCE:\\s*(.+?)(?=\\nIMPLICATION|$)/s);\n  const implicationMatch = text.match(/IMPLICATION:\\s*(.+?)$/s);\n\n  const status = statusMatch ? statusMatch[1].toUpperCase() : 'NEUTRAL';\n  const evidence = evidenceMatch ? evidenceMatch[1].trim() : '';\n  const implication = implicationMatch ? implicationMatch[1].trim() : '';\n\n  const sEmoji = statusEmoji[status] || '⚪';\n  const mEmoji = moatEmoji[meta.moat_category] || '🏠';\n\n  body += `${sEmoji} ${meta.ticker}  ${mEmoji} ${meta.moat_category || ''} moat  |  conviction: ${meta.conviction_level || ''}\\n`;\n  body += `Status: ${status}\\n`;\n  if (evidence) body += `Evidence: ${evidence}\\n`;\n  if (implication) body += `Implication: ${implication}\\n`;\n  body += `${'─'.repeat(50)}\\n\\n`;\n\n  // Determine confidence from conviction + status alignment\n  const confidence = (meta.conviction_level === 'high' && status === 'CONFIRMED') ? 'high'\n                   : (status === 'INVALIDATED') ? 'high'\n                   : 'medium';\n\n  checksForDb.push({\n    check_date: checkDate,\n    ticker: meta.ticker,\n    thesis_id: meta.thesis_id || null,\n    status: status.toLowerCase(),\n    confidence,\n    news_count: meta.news_count || 0,\n    key_evidence: evidence,\n    ai_analysis: text\n  });\n}\n\nbody += `${'━'.repeat(50)}\\n`;\nbody += `⚠️ Research only. No investment recommendations.`;\n\nreturn [{\n  json: {\n    subject: `Thesis Tracker — ${today} | ${confirmed}✅ ${weakened}🟡 ${invalidated}🔴`,\n    body,\n    checks_for_db: checksForDb\n  }\n}];"
+      }
+    },
+    {
+      "id": "n8-send-email",
+      "name": "Send Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1540, 140],
+      "parameters": {
+        "fromEmail": "your-alerts@gmail.com",
+        "toEmail": "portfolio-manager@example.com",
+        "subject": "={{ $json.subject }}",
+        "text": "={{ $json.body }}",
+        "options": {}
+      },
+      "credentials": {
+        "smtp": {
+          "id": "gmail-smtp-credential-id",
+          "name": "Gmail SMTP account"
+        }
+      }
+    },
+    {
+      "id": "n9-split-checks-for-db",
+      "name": "Split Checks for DB",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 300],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\n\nreturn item.checks_for_db.map(c => ({ json: c }));"
+      }
+    },
+    {
+      "id": "n10-save-checks",
+      "name": "Save Checks",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1760, 300],
+      "parameters": {
+        "resource": "row",
+        "operation": "create",
+        "tableId": "thesis_checks",
+        "dataToSend": "autoMapInputData"
+      },
+      "credentials": {
+        "supabaseApi": {
+          "id": "supabase-credential-id",
+          "name": "Supabase account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          { "node": "Fetch Theses", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Theses": {
+      "main": [
+        [
+          { "node": "Fetch News", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch News": {
+      "main": [
+        [
+          { "node": "Parse XML", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse XML": {
+      "main": [
+        [
+          { "node": "Format for Claude", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Format for Claude": {
+      "main": [
+        [
+          { "node": "Claude Thesis Analysis", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Anthropic Chat Model": {
+      "ai_languageModel": [
+        [
+          { "node": "Claude Thesis Analysis", "type": "ai_languageModel", "index": 0 }
+        ]
+      ]
+    },
+    "Claude Thesis Analysis": {
+      "main": [
+        [
+          { "node": "Build Email", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Build Email": {
+      "main": [
+        [
+          { "node": "Send Email", "type": "main", "index": 0 },
+          { "node": "Split Checks for DB", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Split Checks for DB": {
+      "main": [
+        [
+          { "node": "Save Checks", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "instanceId": "case-05-investment-thesis-tracker"
+  }
+}
