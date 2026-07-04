@@ -1,0 +1,345 @@
+{
+  "name": "Case 04 - Correlation & Risk Monitor",
+  "nodes": [
+    {
+      "id": "n1-schedule-trigger",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 300],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 18 * * 0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "n2-set-constants",
+      "name": "Set Constants",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [220, 300],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "tickers",
+              "value": "AAPL,MSFT,GOOGL,NVDA,JNJ,LMT,V",
+              "type": "string"
+            },
+            {
+              "id": "a2",
+              "name": "lookback_days",
+              "value": 30,
+              "type": "number"
+            },
+            {
+              "id": "a3",
+              "name": "correlation_threshold",
+              "value": 0.75,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n3-split-tickers",
+      "name": "Split Tickers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const constants = $input.first().json;\nconst tickers = constants.tickers.split(',').map(t => t.trim());\n\nreturn tickers.map(ticker => ({\n  json: {\n    ticker,\n    lookback_days: constants.lookback_days,\n    threshold: constants.correlation_threshold,\n    url: `https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?interval=1d&range=1mo`\n  }\n}));"
+      }
+    },
+    {
+      "id": "n4-fetch-price-history",
+      "name": "Fetch Price History",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 300],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "method": "GET",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n5-aggregate-prices",
+      "name": "Aggregate Prices",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 300],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const items = $input.all();\nconst constants = $('Set Constants').first().json;\n\nconst priceData = {};\n\nfor (const item of items) {\n  const chart = item.json.chart?.result?.[0];\n  if (!chart) continue;\n\n  const ticker = chart.meta?.symbol;\n  const closes = chart.indicators?.quote?.[0]?.close || [];\n\n  // Filter out null values (market closed days)\n  const prices = closes.filter(c => c != null);\n  if (prices.length > 0) {\n    priceData[ticker] = prices;\n  }\n}\n\nreturn [{\n  json: {\n    price_data: priceData,\n    tickers: Object.keys(priceData),\n    threshold: parseFloat(constants.correlation_threshold),\n    lookback_days: parseInt(constants.lookback_days)\n  }\n}];"
+      }
+    },
+    {
+      "id": "n6-calculate-matrix",
+      "name": "Calculate Correlation Matrix",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 300],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Pearson correlation on daily returns (not raw prices)\nfunction pearsonCorrelation(pricesA, pricesB) {\n  const n = Math.min(pricesA.length, pricesB.length);\n  if (n < 3) return null;\n\n  const a = pricesA.slice(-n);\n  const b = pricesB.slice(-n);\n\n  // Convert to daily returns\n  const ra = [], rb = [];\n  for (let i = 1; i < n; i++) {\n    if (a[i-1] !== 0 && b[i-1] !== 0) {\n      ra.push((a[i] - a[i-1]) / a[i-1]);\n      rb.push((b[i] - b[i-1]) / b[i-1]);\n    }\n  }\n\n  const m = ra.length;\n  if (m < 2) return null;\n\n  const meanA = ra.reduce((s, v) => s + v, 0) / m;\n  const meanB = rb.reduce((s, v) => s + v, 0) / m;\n\n  let numerator = 0, denomA = 0, denomB = 0;\n  for (let i = 0; i < m; i++) {\n    const dA = ra[i] - meanA;\n    const dB = rb[i] - meanB;\n    numerator += dA * dB;\n    denomA += dA * dA;\n    denomB += dB * dB;\n  }\n\n  const denom = Math.sqrt(denomA * denomB);\n  if (denom === 0) return 0;\n  return Math.round((numerator / denom) * 100) / 100;\n}\n\n// GICS mismatch annotations — the APEX insight\nconst gicsLabels = {\n  'AAPL':  'Technology',\n  'MSFT':  'Technology',\n  'GOOGL': 'Communication Services',  // ← key mismatch\n  'NVDA':  'Technology',\n  'JNJ':   'Health Care',\n  'LMT':   'Industrials',\n  'V':     'Financials'\n};\n\nconst { price_data, tickers, threshold, lookback_days } = $input.first().json;\n\n// Calculate all pairs\nconst pairs = [];\nfor (let i = 0; i < tickers.length; i++) {\n  for (let j = i + 1; j < tickers.length; j++) {\n    const a = tickers[i];\n    const b = tickers[j];\n    const corr = pearsonCorrelation(price_data[a], price_data[b]);\n    if (corr === null) continue;\n\n    const isHigh = corr >= threshold;\n\n    // Flag GICS mismatch when GOOGL pairs with Tech tickers\n    const techTickers = ['AAPL', 'MSFT', 'NVDA'];\n    const gicsMismatch = (\n      (a === 'GOOGL' && techTickers.includes(b)) ||\n      (b === 'GOOGL' && techTickers.includes(a))\n    ) && isHigh;\n\n    pairs.push({\n      ticker_a: a,\n      ticker_b: b,\n      correlation: corr,\n      is_high_correlation: isHigh,\n      gics_label_a: gicsLabels[a] || 'Unknown',\n      gics_label_b: gicsLabels[b] || 'Unknown',\n      gics_mismatch: gicsMismatch\n    });\n  }\n}\n\n// Sort by correlation descending\npairs.sort((a, b) => b.correlation - a.correlation);\n\nconst highPairs = pairs.filter(p => p.is_high_correlation);\n\n// Cluster detection via union-find style grouping\nconst clusterMap = {};\nfor (const pair of highPairs) {\n  const existingKey = Object.keys(clusterMap).find(\n    k => clusterMap[k].includes(pair.ticker_a) || clusterMap[k].includes(pair.ticker_b)\n  );\n  if (existingKey) {\n    if (!clusterMap[existingKey].includes(pair.ticker_a)) clusterMap[existingKey].push(pair.ticker_a);\n    if (!clusterMap[existingKey].includes(pair.ticker_b)) clusterMap[existingKey].push(pair.ticker_b);\n  } else {\n    const label = `Cluster_${Object.keys(clusterMap).length + 1}`;\n    clusterMap[label] = [pair.ticker_a, pair.ticker_b];\n  }\n}\n\n// Add unclustered tickers as singletons\nconst clustered = Object.values(clusterMap).flat();\nconst unclustered = tickers.filter(t => !clustered.includes(t));\nfor (const t of unclustered) {\n  clusterMap[`Singleton_${t}`] = [t];\n}\n\n// Risk level\nconst riskLevel = highPairs.length >= 5 ? 'high'\n                : highPairs.length >= 2 ? 'medium'\n                : 'low';\n\nconst hasMismatch = pairs.some(p => p.gics_mismatch);\n\nreturn [{\n  json: {\n    pairs,\n    high_correlation_pairs: highPairs,\n    clusters: clusterMap,\n    risk_level: riskLevel,\n    threshold,\n    tickers,\n    lookback_days,\n    high_correlation_count: highPairs.length,\n    total_pairs: pairs.length,\n    has_gics_mismatch: hasMismatch,\n    run_date: new Date().toISOString().split('T')[0]\n  }\n}];"
+      }
+    },
+    {
+      "id": "n6b-format-for-claude",
+      "name": "Format for Claude",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1300, 300],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const d = $input.first().json;\n\nconst highPairsText = d.high_correlation_pairs.length > 0\n  ? d.high_correlation_pairs.map(p =>\n      `  ${p.ticker_a} ↔ ${p.ticker_b}: ${p.correlation}${p.gics_mismatch ? ' ⚠️ GICS mismatch' : ''}`\n    ).join('\\n')\n  : '  None — all pairs below threshold';\n\nconst allPairsText = d.pairs.map(p =>\n  `  ${p.ticker_a} ↔ ${p.ticker_b}: ${p.correlation}`\n).join('\\n');\n\nconst clustersText = Object.entries(d.clusters)\n  .filter(([k]) => !k.startsWith('Singleton'))\n  .map(([label, tickers]) => `  ${label}: ${tickers.join(', ')}`)\n  .join('\\n') || '  None detected';\n\nconst prompt = `You are a portfolio risk analyst reviewing a 30-day correlation analysis.\n\nPortfolio: ${d.tickers.join(', ')}\nLookback: ${d.lookback_days} days | Threshold: ${d.threshold}\nRisk level: ${d.risk_level.toUpperCase()}\nHigh-correlation pairs found: ${d.high_correlation_count} of ${d.total_pairs}\n\nHIGH-CORRELATION PAIRS (≥ ${d.threshold}):\n${highPairsText}\n\nALL PAIRS (sorted by correlation):\n${allPairsText}\n\nCLUSTERS:\n${clustersText}\n\nWrite a portfolio risk narrative with three sections:\n\nCLUSTER ANALYSIS: Describe what the data actually shows. If there are zero high-correlation pairs, say so clearly. If GOOGL appears in a cluster with Tech tickers, flag the GICS mismatch. Base your analysis strictly on the numbers above.\n\nDIVERSIFICATION QUALITY: Which tickers provide genuine diversification based on the actual correlation numbers? Name them specifically.\n\nRISK FLAGS: 2-3 specific risks based on today's data. No buy/sell recommendations.\n\nPlain text only. Under 200 words.`;\n\nreturn [{ json: { ...d, formatted_prompt: prompt } }];"
+      }
+    },
+    {
+      "id": "n7b-anthropic-chat-model",
+      "name": "Anthropic Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1,
+      "position": [1320, 500],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-3-5-sonnet-20240620",
+          "mode": "list"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "anthropicApi": {
+          "id": "anthropic-credential-id",
+          "name": "Anthropic account"
+        }
+      }
+    },
+    {
+      "id": "n7-claude-narrative",
+      "name": "Claude Narrative",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [1540, 300],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.formatted_prompt }}",
+        "promptValues": {}
+      }
+    },
+    {
+      "id": "n8-build-email",
+      "name": "Build Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1760, 300],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const matrix = $('Calculate Correlation Matrix').first().json;\nconst synthesis = $input.first().json.text || '';\n\nconst riskEmoji  = { high: '🔴', medium: '🟡', low: '✅' };\nconst corrEmoji  = c => c >= 0.85 ? '🔴' : c >= 0.75 ? '🟡' : '✅';\n\nconst today = new Date().toLocaleDateString('en-US', {\n  weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',\n  timeZone: 'America/Edmonton'\n});\n\nlet body = `🔗 CORRELATION RISK MONITOR — ${today} | 18:00 MT\\n`;\nbody += `Lookback: ${matrix.lookback_days} days | Pairs analyzed: ${matrix.total_pairs} | Threshold: ${matrix.threshold}\\n`;\nbody += `${'━'.repeat(50)}\\n\\n`;\n\nbody += `${riskEmoji[matrix.risk_level]} RISK LEVEL: ${matrix.risk_level.toUpperCase()}\\n`;\nbody += `High-correlation pairs: ${matrix.high_correlation_count} of ${matrix.total_pairs}\\n\\n`;\n\n// High correlation pairs\nbody += `HIGH-CORRELATION PAIRS (≥ ${matrix.threshold}):\\n`;\nif (matrix.high_correlation_pairs.length === 0) {\n  body += `  None — portfolio well diversified\\n`;\n} else {\n  for (const p of matrix.high_correlation_pairs) {\n    const mismatch = p.gics_mismatch\n      ? `  ⚠️ GICS mismatch: GOOGL labeled ${p.ticker_a === 'GOOGL' ? p.gics_label_a : p.gics_label_b} but trades as Tech`\n      : '';\n    body += `  ${p.ticker_a} ↔ ${p.ticker_b}   ${p.correlation.toFixed(2)}  ${corrEmoji(p.correlation)}${mismatch}\\n`;\n  }\n}\n\n// Low correlation pairs (genuine diversifiers)\nconst lowPairs = matrix.pairs.filter(p => p.correlation < 0.4).slice(0, 5);\nbody += `\\nLOW-CORRELATION PAIRS (genuine diversifiers):\\n`;\nif (lowPairs.length === 0) {\n  body += `  None below 0.40 — limited diversification this period\\n`;\n} else {\n  for (const p of lowPairs) {\n    body += `  ${p.ticker_a} ↔ ${p.ticker_b}   ${p.correlation.toFixed(2)}  ✅\\n`;\n  }\n}\n\n// Clusters\nbody += `\\nCLUSTERS DETECTED:\\n`;\nfor (const [label, tickers] of Object.entries(matrix.clusters)) {\n  if (!label.startsWith('Singleton')) {\n    body += `  ${label}: ${tickers.join(', ')}\\n`;\n  }\n}\n\nbody += `\\n${'─'.repeat(50)}\\n`;\nbody += `NARRATIVE\\n\\n${synthesis}\\n\\n`;\nbody += `${'━'.repeat(50)}\\n`;\nbody += `⚠️ Research only. No investment recommendations.`;\n\n// Prepare DB payloads\nconst pairsForDb = matrix.pairs.map(p => {\n  const clusterEntry = Object.entries(matrix.clusters).find(\n    ([label, tickers]) => !label.startsWith('Singleton') &&\n      tickers.includes(p.ticker_a) && tickers.includes(p.ticker_b)\n  );\n  return {\n    run_date: matrix.run_date,\n    lookback_days: matrix.lookback_days,\n    ticker_a: p.ticker_a,\n    ticker_b: p.ticker_b,\n    correlation: p.correlation,\n    is_high_correlation: p.is_high_correlation,\n    cluster_label: clusterEntry ? clusterEntry[0] : null\n  };\n});\n\nreturn [{\n  json: {\n    subject: `Correlation Risk Monitor — ${today} | ${matrix.risk_level.toUpperCase()} risk`,\n    body,\n    run_summary: {\n      run_date: matrix.run_date,\n      portfolio_tickers: matrix.tickers.join(','),\n      high_correlation_pairs: matrix.high_correlation_count,\n      risk_level: matrix.risk_level,\n      dominant_cluster: Object.entries(matrix.clusters)\n        .filter(([k]) => !k.startsWith('Singleton'))\n        .sort((a, b) => b[1].length - a[1].length)[0]?.[1]?.join(',') || null,\n      ai_narrative: synthesis\n    },\n    pairs_for_db: pairsForDb\n  }\n}];"
+      }
+    },
+    {
+      "id": "n9-send-email",
+      "name": "Send Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1980, 140],
+      "parameters": {
+        "fromEmail": "your-alerts@gmail.com",
+        "toEmail": "portfolio-manager@example.com",
+        "subject": "={{ $json.subject }}",
+        "text": "={{ $json.body }}",
+        "options": {}
+      },
+      "credentials": {
+        "smtp": {
+          "id": "gmail-smtp-credential-id",
+          "name": "Gmail SMTP account"
+        }
+      }
+    },
+    {
+      "id": "n10-split-pairs-for-db",
+      "name": "Split Pairs for DB",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1980, 300],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json;\n\nreturn item.pairs_for_db.map(p => ({ json: p }));"
+      }
+    },
+    {
+      "id": "n11-save-pairs",
+      "name": "Save Pairs",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [2200, 300],
+      "parameters": {
+        "resource": "row",
+        "operation": "create",
+        "tableId": "correlation_snapshots",
+        "dataToSend": "autoMapInputData"
+      },
+      "credentials": {
+        "supabaseApi": {
+          "id": "supabase-credential-id",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "id": "n12-save-run-summary",
+      "name": "Save Run Summary",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1980, 460],
+      "parameters": {
+        "resource": "row",
+        "operation": "create",
+        "tableId": "correlation_runs",
+        "dataToSend": "defineBelow",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "run_date",
+              "fieldValue": "={{ $('Build Email').first().json.run_summary.run_date }}"
+            },
+            {
+              "fieldId": "portfolio_tickers",
+              "fieldValue": "={{ $('Build Email').first().json.run_summary.portfolio_tickers }}"
+            },
+            {
+              "fieldId": "high_correlation_pairs",
+              "fieldValue": "={{ $('Build Email').first().json.run_summary.high_correlation_pairs }}"
+            },
+            {
+              "fieldId": "risk_level",
+              "fieldValue": "={{ $('Build Email').first().json.run_summary.risk_level }}"
+            },
+            {
+              "fieldId": "dominant_cluster",
+              "fieldValue": "={{ $('Build Email').first().json.run_summary.dominant_cluster }}"
+            },
+            {
+              "fieldId": "ai_narrative",
+              "fieldValue": "={{ $('Build Email').first().json.run_summary.ai_narrative }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": {
+          "id": "supabase-credential-id",
+          "name": "Supabase account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          { "node": "Set Constants", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Set Constants": {
+      "main": [
+        [
+          { "node": "Split Tickers", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Split Tickers": {
+      "main": [
+        [
+          { "node": "Fetch Price History", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch Price History": {
+      "main": [
+        [
+          { "node": "Aggregate Prices", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Aggregate Prices": {
+      "main": [
+        [
+          { "node": "Calculate Correlation Matrix", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Calculate Correlation Matrix": {
+      "main": [
+        [
+          { "node": "Format for Claude", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Format for Claude": {
+      "main": [
+        [
+          { "node": "Claude Narrative", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Anthropic Chat Model": {
+      "ai_languageModel": [
+        [
+          { "node": "Claude Narrative", "type": "ai_languageModel", "index": 0 }
+        ]
+      ]
+    },
+    "Claude Narrative": {
+      "main": [
+        [
+          { "node": "Build Email", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Build Email": {
+      "main": [
+        [
+          { "node": "Send Email", "type": "main", "index": 0 },
+          { "node": "Split Pairs for DB", "type": "main", "index": 0 },
+          { "node": "Save Run Summary", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Split Pairs for DB": {
+      "main": [
+        [
+          { "node": "Save Pairs", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "instanceId": "case-04-correlation-risk-monitor"
+  }
+}

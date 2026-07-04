@@ -17,7 +17,7 @@ This is **not** a trading bot. It does not place orders, size positions, or tell
 | 1 | [Daily Portfolio Health Check](case-01-daily-portfolio-health-check/) | ✅ Complete | Morning digest of positions, prices, P&L, and AI-classified news |
 | 2 | [Earnings Call Analyst](case-02-earnings-call-analyst/) | ✅ Complete | Pre-earnings "what to watch" brief + post-earnings beat/miss analysis |
 | 3 | [Multi-Source Sector Watch](case-03-multi-source-sector-watch/) | ✅ Complete | Cross-source sector synthesis across Technology, Healthcare, Defense, Financials |
-| 4 | Correlation & Risk Monitor | 🔨 Coming Soon | Cross-position correlation and concentration risk alerts |
+| 4 | [Correlation & Risk Monitor](case-04-correlation-risk-monitor/) | ✅ Complete | Cross-position correlation and concentration risk alerts |
 | 5 | Investment Thesis Tracker | 🔨 Coming Soon | Tracks original investment thesis vs. evolving fundamentals over time |
 
 ---
