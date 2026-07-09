@@ -249,7 +249,7 @@ Test set location: `evals/golden-test-set.json`
 | Case | Status |
 |------|--------|
 | #1 Daily Portfolio Health Check | ✅ Complete |
-| #2 Earnings Call Analyst | ✅ Complete (pre-earnings) |
-| #3 Multi-Source Sector Watch | 🔨 In Progress |
-| #4 Correlation & Risk Monitor | 📋 Planned |
-| #5 Investment Thesis Tracker | 📋 Planned |
+| #2 Earnings Call Analyst | ✅ Complete |
+| #3 Multi-Source Sector Watch | ✅ Complete |
+| #4 Correlation & Risk Monitor | ✅ Complete |
+| #5 Investment Thesis Tracker | ✅ Complete |

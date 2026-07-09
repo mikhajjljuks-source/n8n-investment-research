@@ -54,8 +54,10 @@ Each case is self-contained with its own README (problem, solution, architecture
 ```
 case-0X-name/
 ├── README.md
-├── prompts/         # Versioned Claude prompts
-└── workflow.json     # n8n workflow export (where available)
+├── nodes/           # JavaScript Code nodes (build-html-email.js, etc.)
+├── prompts/         # Versioned Claude prompts (v01-*, v02-*)
+├── sql/             # Supabase schema + seed files (where applicable)
+└── workflow.json    # n8n workflow export (where available)
 ```
 
 ---

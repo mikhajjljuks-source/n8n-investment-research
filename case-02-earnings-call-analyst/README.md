@@ -106,6 +106,7 @@ For each ticker with earnings in the last 24 hours:
 ```
 prompts/
 ├── v01-pre-earnings-brief.md     # What to watch brief (3 days before)
+├── v02-pre-earnings-brief.md     # Added explicit WATCH LEVEL criteria (HIGH/MEDIUM/LOW by days_to_earnings)
 └── v01-post-earnings-analysis.md # Beat/miss + tone + key quotes analysis
 ```
 
@@ -250,7 +251,7 @@ This system follows the APEX framework constraints:
 | Case | Status |
 |------|--------|
 | #1 Daily Portfolio Health Check | ✅ Complete |
-| #2 Earnings Call Analyst | 🔨 In Progress |
-| #3 Multi-Source Sector Watch | 📋 Planned |
-| #4 Correlation & Risk Monitor | 📋 Planned |
-| #5 Investment Thesis Tracker | 📋 Planned |
+| #2 Earnings Call Analyst | ✅ Complete |
+| #3 Multi-Source Sector Watch | ✅ Complete |
+| #4 Correlation & Risk Monitor | ✅ Complete |
+| #5 Investment Thesis Tracker | ✅ Complete |
